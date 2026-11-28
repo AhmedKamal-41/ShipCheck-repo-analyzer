@@ -4,8 +4,22 @@ import uuid
 from datetime import datetime
 
 import pytest
+from sqlalchemy import create_engine, text
 
 from app.models import Report
+
+
+def test_plain_postgres_url_connects(db):
+    """Railway supplies a PostgreSQL URL without an explicit driver."""
+    database_url = db.get_bind().url
+    if database_url.get_backend_name() != "postgresql":
+        pytest.skip("requires PostgreSQL")
+    engine = create_engine(database_url.set(drivername="postgresql"))
+    try:
+        with engine.connect() as conn:
+            assert conn.scalar(text("SELECT 1")) == 1
+    finally:
+        engine.dispose()
 
 
 def test_create_report(db):
