@@ -2,7 +2,19 @@
 
 from unittest.mock import patch
 
+import pytest
+
+from app.services.github_client import GitHubRateLimitError
 from app.services.repo_content import batch_fetch_text
+
+
+@patch("app.services.repo_content.get_blob_text")
+def test_batch_fetch_stops_on_github_quota(mock_get_blob):
+    blobs = [{"path": "a.py", "sha": "s1"}, {"path": "b.py", "sha": "s2"}]
+    mock_get_blob.side_effect = GitHubRateLimitError("GitHub rate limit exceeded")
+    with pytest.raises(GitHubRateLimitError):
+        batch_fetch_text("owner", "repo", blobs)
+    mock_get_blob.assert_called_once_with("owner", "repo", "s1")
 
 
 @patch("app.services.repo_content.get_blob_text")

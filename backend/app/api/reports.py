@@ -1,15 +1,12 @@
 import copy
-import json
 import uuid
 from dataclasses import asdict
-from pathlib import Path
 from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from pydantic import BaseModel
 from sqlalchemy.orm import Session
 
-from app.core.config import GITHUB_TOKEN
 from app.core.database import get_db
 from app.core.rate_limit import RateLimitExceeded, check_analyze_rate_limit
 from app.core.repo_limits import MAX_FILES_FETCH, MAX_TOTAL_BYTES
@@ -17,22 +14,12 @@ from app.models import Report
 from app.services.analyzer import ReportResult, analyze
 from app.services.candidate_selector import select_candidates
 from app.services.github_client import (
-    GitHubAPIError,
     GitHubRateLimitError,
     InvalidRepoUrlError,
-    RepoNotFoundError,
     _parse_repo_url,
     fetch_repo,
 )
 from app.services.repo_content import batch_fetch_text
-
-_BACKEND_ROOT = Path(__file__).resolve().parent.parent.parent
-_DEMO_FIXTURE_PATH = _BACKEND_ROOT / "tests" / "fixtures" / "sample_repo.json"
-
-
-def _load_demo_fixture() -> dict:
-    with open(_DEMO_FIXTURE_PATH, encoding="utf-8") as f:
-        return json.load(f)
 
 router = APIRouter(prefix="/api", tags=["reports"])
 
@@ -43,6 +30,13 @@ class AnalyzeRequest(BaseModel):
 
 class AnalyzeResponse(BaseModel):
     report_id: str
+
+
+def _failed_report(db: Session, report: Report, error: Exception) -> AnalyzeResponse:
+    report.status = "failed"
+    report.findings_json = {"error": str(error)}
+    db.commit()
+    return AnalyzeResponse(report_id=str(report.id))
 
 
 def _serialize_report_result(result: ReportResult) -> tuple[dict, dict]:
@@ -153,24 +147,8 @@ def post_analyze(
 
     try:
         fetch = fetch_repo(repo_url)
-    except GitHubRateLimitError as e:
-        if not GITHUB_TOKEN:
-            fetch = _load_demo_fixture()
-        else:
-            report.status = "failed"
-            report.findings_json = {"error": str(e)}
-            db.commit()
-            return AnalyzeResponse(report_id=report_id)
-    except (
-        InvalidRepoUrlError,
-        RepoNotFoundError,
-        GitHubAPIError,
-        Exception,
-    ) as e:
-        report.status = "failed"
-        report.findings_json = {"error": str(e)}
-        db.commit()
-        return AnalyzeResponse(report_id=report_id)
+    except Exception as e:
+        return _failed_report(db, report, e)
 
     content_by_path = {}
     tree_blobs = fetch.get("tree_blobs") or []
@@ -184,6 +162,8 @@ def post_analyze(
                 max_files=MAX_FILES_FETCH,
                 max_total_bytes=MAX_TOTAL_BYTES,
             )
+        except GitHubRateLimitError as e:
+            return _failed_report(db, report, e)
         except Exception:
             pass
 

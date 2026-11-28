@@ -1,6 +1,8 @@
 import base64
+import logging
 import re
 import time
+from threading import Lock
 from typing import Any
 from urllib.parse import urlparse
 
@@ -14,6 +16,10 @@ SNIPPET_CHARS = 4096
 TIMEOUT = 20
 RETRIES = 2
 RETRY_BACKOFF = 1.0
+
+logger = logging.getLogger(__name__)
+_rejected_token: str | None = None
+_token_lock = Lock()
 
 KEY_FILES_ROOT = [
     "README.md",
@@ -86,9 +92,34 @@ def parse_repo_url(url: str) -> dict[str, str | None]:
 def _session() -> requests.Session:
     sess = requests.Session()
     sess.headers["Accept"] = "application/vnd.github.v3+json"
-    if GITHUB_TOKEN:
-        sess.headers["Authorization"] = f"Bearer {GITHUB_TOKEN}"
+    # Use only the credential supplied for this request, including anonymous reads.
+    # An explicit auth handler prevents requests from adding credentials from .netrc.
+    sess.auth = lambda request: request
     return sess
+
+
+def _get_public(sess: requests.Session, url: str) -> requests.Response:
+    """Retry a public GitHub read anonymously when GitHub rejects our token."""
+    global _rejected_token
+    token = GITHUB_TOKEN
+    if not token or token == _rejected_token or not url.startswith(API_BASE + "/"):
+        return sess.get(url, timeout=TIMEOUT)
+
+    authorization = f"Bearer {token}"
+    response = sess.get(url, headers={"Authorization": authorization}, timeout=TIMEOUT)
+    if (
+        response.status_code != 401
+        or not response.url.startswith(API_BASE + "/")
+        or response.request.headers.get("Authorization") != authorization
+    ):
+        return response
+
+    with _token_lock:
+        if token == GITHUB_TOKEN and token != _rejected_token:
+            _rejected_token = token
+            logger.warning("GitHub rejected GITHUB_TOKEN (HTTP 401). Retrying public reads anonymously.")
+    response.close()
+    return sess.get(url, timeout=TIMEOUT)
 
 
 def _parse_retry_after(resp: requests.Response) -> int | None:
@@ -111,6 +142,8 @@ def _rate_limit_message(retry_after: int | None) -> str:
 
 
 def _check_response(resp: requests.Response) -> None:
+    if resp.status_code == 401:
+        raise GitHubAPIError("GitHub denied access to the repository (HTTP 401).")
     if resp.status_code == 404:
         raise RepoNotFoundError("Repository not found")
     if resp.status_code == 429:
@@ -146,7 +179,7 @@ def _get_with_retry(sess: requests.Session, url: str) -> requests.Response:
     last_exc: Exception | None = None
     for attempt in range(RETRIES + 1):
         try:
-            r = sess.get(url, timeout=TIMEOUT)
+            r = _get_public(sess, url)
             if r.status_code >= 500 and attempt < RETRIES:
                 time.sleep(RETRY_BACKOFF)
                 continue
@@ -233,14 +266,14 @@ def fetch_repo(url: str) -> dict[str, Any]:
 
 def _fetch_repo_impl(sess: requests.Session, owner: str, name: str) -> dict[str, Any]:
     repo_url = f"{API_BASE}/repos/{owner}/{name}"
-    r = sess.get(repo_url, timeout=TIMEOUT)
+    r = _get_public(sess, repo_url)
     _check_response(r)
     repo = r.json()
     default_branch = repo.get("default_branch")
     ref = default_branch or "HEAD"
 
     tree_url = f"{API_BASE}/repos/{owner}/{name}/git/trees/{ref}?recursive=1"
-    r = sess.get(tree_url, timeout=TIMEOUT)
+    r = _get_public(sess, tree_url)
     _check_response(r)
     data = r.json()
     tree = data.get("tree") or []
@@ -282,7 +315,7 @@ def _fetch_repo_impl(sess: requests.Session, owner: str, name: str) -> dict[str,
 
     for path in to_fetch:
         contents_url = f"{API_BASE}/repos/{owner}/{name}/contents/{path}?ref={ref}"
-        r = sess.get(contents_url, timeout=TIMEOUT)
+        r = _get_public(sess, contents_url)
         if r.status_code == 404:
             continue
         _check_response(r)
@@ -320,7 +353,7 @@ def _fetch_repo_impl(sess: requests.Session, owner: str, name: str) -> dict[str,
     workflow_entries: list[dict[str, Any]] = []
     for path in workflows:
         contents_url = f"{API_BASE}/repos/{owner}/{name}/contents/{path}?ref={ref}"
-        r = sess.get(contents_url, timeout=TIMEOUT)
+        r = _get_public(sess, contents_url)
         if r.status_code == 404:
             continue
         _check_response(r)

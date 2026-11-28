@@ -161,7 +161,7 @@ The frontend renders this structured shape; the v=1 API endpoint returns a flat 
 **Limitations**
 
 - Only **public** GitHub repos; GitHub API read-only. No repository code is executed.
-- GitHub rate-limits unauthenticated requests; without `GITHUB_TOKEN`, you may hit limits quickly. **Demo mode:** when rate-limited and no token, the app falls back to a bundled sample fixture so demos still work.
+- ShipCheck can read public repositories anonymously if the backend's GitHub token is missing or rejected. A valid `GITHUB_TOKEN` gives the backend a higher request allowance. If GitHub's quota runs out during an analysis, the report shows the error and can be retried. The landing page includes a sample report.
 - Analysis is rules-based (no LLM), best-effort only. Code analysis uses AST/regex only; large repos may be partially analyzed due to limits.
 
 **Roadmap**
