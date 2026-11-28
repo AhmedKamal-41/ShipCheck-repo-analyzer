@@ -131,7 +131,7 @@ The reviewer can turn a missing test suite or CI workflow into a concrete conver
 | [Browser tests](frontend/tests/e2e) | Playwright checks the user-facing flows in Chromium. |
 | [Performance scripts](tests/performance) | k6 exercises the health and saved-report endpoints. |
 
-Pushes and pull requests targeting `main` or `master` run backend tests, frontend lint and build, Chromium tests, and API contracts. k6 scripts can be run separately. [GitHub Actions](https://github.com/AhmedKamal-41/ShipCheck-repo-analyzer/actions/workflows/ci.yml)
+Pushes and pull requests targeting `main` or `master` verify backend tests, frontend lint and build, Chromium tests, API contracts, and k6 performance tests. The k6 job starts a disposable local API and checks both its health endpoint and a saved report. [GitHub Actions](https://github.com/AhmedKamal-41/ShipCheck-repo-analyzer/actions/workflows/ci.yml)
 
 With the dependencies from [Local setup](#local-setup) installed and the backend virtual environment active, run these from the repository root on macOS or Linux.
 

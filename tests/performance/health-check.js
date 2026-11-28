@@ -8,6 +8,7 @@ export const options = {
     { duration: '10s', target: 0 },    // Ramp down
   ],
   thresholds: {
+    checks: ['rate==1'],
     http_req_duration: ['p(95)<500'], // 95% of requests should be below 500ms
     http_req_failed: ['rate<0.01'],   // Less than 1% failures
   },
@@ -21,7 +22,6 @@ export default function () {
   
   check(res, {
     'health status is 200': (r) => r.status === 200,
-    'health response time < 500ms': (r) => r.timings.duration < 500,
     'health response has status ok': (r) => {
       try {
         const body = JSON.parse(r.body);

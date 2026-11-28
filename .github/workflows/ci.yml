@@ -194,27 +194,63 @@ jobs:
 
   performance-tests:
     runs-on: ubuntu-latest
-    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: shipcheck
+          POSTGRES_PASSWORD: shipcheck
+          POSTGRES_DB: shipcheck
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+    env:
+      DATABASE_URL: postgresql+psycopg2://shipcheck:shipcheck@localhost:5432/shipcheck
+      BASE_URL: http://127.0.0.1:8000
+      K6_NO_USAGE_REPORT: "true"
     steps:
       - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: backend/requirements.txt
+      - uses: grafana/setup-k6-action@c47136d33d365efbeb9ae7266908b5dcf98cdece # v1
+        with:
+          k6-version: "1.6.1"
 
-      - name: Install k6
+      - name: Prepare the database and completed report
+        working-directory: backend
         run: |
-          sudo gpg -k
-          sudo gpg --no-default-keyring --keyring /usr/share/keyrings/k6-archive-keyring.gpg --keyserver hkp://keyserver.ubuntu.com:80 --recv-keys C5AD17C747E3415A3642D57D77C6C491D6AC1D69
-          echo "deb [signed-by=/usr/share/keyrings/k6-archive-keyring.gpg] https://dl.k6.io/deb stable main" | sudo tee /etc/apt/sources.list.d/k6.list
-          sudo apt-get update
-          sudo apt-get install k6
+          python -m pip install -r requirements.txt
+          alembic upgrade head
+          python - <<'PY'
+          import json
+          from datetime import datetime
+          from pathlib import Path
+          from uuid import UUID
+          from app.core.database import SessionLocal
+          from app.models import Report
 
-      - name: Start backend (if needed)
-        run: |
-          # Backend should be running for performance tests
-          # This is a placeholder - adjust based on your deployment setup
-          echo "Backend should be running at ${{ env.BASE_URL || 'http://localhost:8000' }}"
+          row = json.loads(Path("../frontend/tests/fixtures/report/done.json").read_text())
+          row["id"] = UUID(row["id"])
+          for field in ("created_at", "updated_at"):
+              row[field] = datetime.fromisoformat(row[field])
+          with SessionLocal.begin() as db:
+              db.add(Report(**row))
+          PY
 
-      - name: Run performance tests
+      - name: Run both k6 tests against the local backend
         run: |
-          cd tests/performance
-          k6 run health-check.js
-        env:
-          BASE_URL: ${{ env.BASE_URL || 'http://localhost:8000' }}
+          python -m uvicorn app.main:app --app-dir backend --host 127.0.0.1 --port 8000 --no-access-log &
+          backend_pid=$!
+          trap 'kill "$backend_pid" 2>/dev/null || true' EXIT
+          export REPORT_ID
+          REPORT_ID=$(jq -er .id frontend/tests/fixtures/report/done.json)
+          curl --fail --silent --show-error --retry-connrefused --retry 20 --retry-delay 1 "$BASE_URL/api/reports/$REPORT_ID" >/dev/null
+          k6 run tests/performance/health-check.js
+          k6 run tests/performance/report-endpoint.js
