@@ -3,7 +3,7 @@
 from typing import Any
 
 from app.core.repo_limits import MAX_FILES_FETCH, MAX_TOTAL_BYTES, should_skip_path
-from app.services.github_client import get_blob_text
+from app.services.github_client import GitHubRateLimitError, get_blob_text
 
 
 def fetch_blob_text(owner: str, repo: str, sha: str) -> str:
@@ -40,6 +40,8 @@ def batch_fetch_text(
             try:
                 text = get_blob_text(owner, repo, sha)
                 cache[sha] = text
+            except GitHubRateLimitError:
+                raise
             except Exception:
                 continue
         n = len(text.encode("utf-8"))

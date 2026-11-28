@@ -33,17 +33,24 @@ def test_analyze_rate_limit_error(client: TestClient):
             check_analyze_rate_limit(ip)
 
 
-def test_analyze_github_rate_limit_fallback(client: TestClient, db):
-    """Test analyze handles GitHub rate limit and falls back to demo."""
-    from app.services.github_client import GitHubRateLimitError
-    
+@pytest.mark.parametrize("limit_during", ["metadata", "content"])
+def test_rate_limited_analysis_returns_error_for_requested_repo(client: TestClient, limit_during):
+    error = GitHubRateLimitError("Rate limit exceeded", retry_after=60)
     with patch("app.api.reports.fetch_repo") as mock_fetch:
-        mock_fetch.side_effect = GitHubRateLimitError("Rate limit exceeded", retry_after=60)
-        
-        # Should still return report_id but with failed status or demo data
-        resp = client.post("/api/analyze", json={"repo_url": "https://github.com/test/repo"})
-        # Depending on implementation, may return 200 with failed status or use demo fixture
-        assert resp.status_code in [200, 429]
+        if limit_during == "metadata":
+            mock_fetch.side_effect = error
+        else:
+            mock_fetch.return_value = {
+                "owner": "test", "name": "repo",
+                "tree_blobs": [{"path": "README.md", "sha": "abc"}],
+            }
+        with patch("app.api.reports.batch_fetch_text", side_effect=error):
+            resp = client.post("/api/analyze", json={"repo_url": "https://github.com/test/repo"})
+        assert resp.status_code == 200
+        report = client.get(f"/api/reports/{resp.json()['report_id']}?v=2").json()
+        assert report["status"] == "failed"
+        assert report["overall_score"] is None
+        assert report["findings_json"] == {"error": "Rate limit exceeded"}
 
 
 def test_analyze_github_not_found(client: TestClient, db):
