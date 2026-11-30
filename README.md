@@ -2,7 +2,7 @@
   <img src="docs/shipcheck-mark.svg" alt="ShipCheck repository and checkmark" width="112">
 </div>
 
-# ShipCheck — GitHub Repository Analyzer
+# ShipCheck - GitHub Repository Analyzer
 
 Paste a public GitHub URL to see how easy the project is to run, test, and maintain. ShipCheck gives you a score out of 100, shows the files behind its findings, and suggests questions you can ask the author in a code review or interview.
 
